@@ -16,3 +16,13 @@ Tutto avviene sul dispositivo. L'app **non ha il permesso INTERNET** (la build s
 
 ## Grafica
 Colori in `app/src/main/java/com/argo/photoswipe/ArgoTheme.kt`.
+
+## Funzioni (v3)
+
+- Swipe a schermo intero: destra = tieni, sinistra = elimina, alto = preferita; vibrazione alla soglia.
+- Pizzico/doppio tocco per lo zoom; doppio tocco sul bordo sinistro = annulla; tocco lungo = nascondi i controlli.
+- Ordina (recenti / vecchie / più pesanti), filtri per tipo, cartella e mese.
+- Doppioni e quasi-doppioni, foto scure o sfocate, griglia con selezione multipla.
+- Statistiche, obiettivo giornaliero, promemoria locale, sessione di 5 minuti, widget "oggi".
+- Condividi, sposta in cartella, tenute e preferite recenti. Tema chiaro/scuro automatico.
+- Nessun permesso internet: la build lo verifica.
