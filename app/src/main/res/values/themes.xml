@@ -1,0 +1,6 @@
+<resources>
+    <color name="ic_bg">#0E1116</color>
+    <style name="Theme.Argo" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1116</item>
+    </style>
+</resources>
