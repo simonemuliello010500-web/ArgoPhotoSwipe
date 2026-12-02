@@ -171,11 +171,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         allItems = sorted(allItems)
     }
 
-    fun setTypeFilter(t: TypeFilter) {
+    fun changeTypeFilter(t: TypeFilter) {
         typeFilter = t
     }
 
-    fun setFolderFilter(path: String?) {
+    fun changeFolderFilter(path: String?) {
         folderFilter = path
     }
 
@@ -229,7 +229,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- impostazioni
 
-    fun setGoal(value: Int) {
+    fun changeGoal(value: Int) {
         goal = value.coerceIn(25, 1000)
         stats.goal = goal
     }

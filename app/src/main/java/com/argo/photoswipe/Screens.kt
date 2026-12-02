@@ -440,7 +440,7 @@ private fun FilterDialog(vm: MainViewModel, onClose: () -> Unit) {
                     TypeFilter.values().forEach { t ->
                         FilterChip(
                             selected = vm.typeFilter == t,
-                            onClick = { vm.setTypeFilter(t) },
+                            onClick = { vm.changeTypeFilter(t) },
                             label = { Text(t.label) },
                         )
                     }
@@ -450,17 +450,17 @@ private fun FilterDialog(vm: MainViewModel, onClose: () -> Unit) {
                     Modifier.padding(top = 16.dp, bottom = 4.dp),
                     style = MaterialTheme.typography.titleSmall,
                 )
-                FolderRow("Tutte le cartelle", "${vm.allItems.size}", vm.folderFilter == null) { vm.setFolderFilter(null) }
+                FolderRow("Tutte le cartelle", "${vm.allItems.size}", vm.folderFilter == null) { vm.changeFolderFilter(null) }
                 vm.folders.forEach { f ->
-                    FolderRow(f.label, "${f.count}", vm.folderFilter == f.path, f.path) { vm.setFolderFilter(f.path) }
+                    FolderRow(f.label, "${f.count}", vm.folderFilter == f.path, f.path) { vm.changeFolderFilter(f.path) }
                 }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Applica") } },
         dismissButton = {
             TextButton(onClick = {
-                vm.setTypeFilter(TypeFilter.ALL)
-                vm.setFolderFilter(null)
+                vm.changeTypeFilter(TypeFilter.ALL)
+                vm.changeFolderFilter(null)
             }) { Text("Azzera") }
         },
     )

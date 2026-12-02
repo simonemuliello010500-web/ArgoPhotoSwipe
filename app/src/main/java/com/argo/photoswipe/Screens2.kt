@@ -99,9 +99,9 @@ fun StatsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
         Text("Obiettivo giornaliero", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { vm.setGoal(vm.goal - 25) }) { Text("−25") }
+            OutlinedButton(onClick = { vm.changeGoal(vm.goal - 25) }) { Text("−25") }
             Text("${vm.goal} elementi al giorno", fontSize = 16.sp)
-            OutlinedButton(onClick = { vm.setGoal(vm.goal + 25) }) { Text("+25") }
+            OutlinedButton(onClick = { vm.changeGoal(vm.goal + 25) }) { Text("+25") }
         }
 
         Text("Promemoria", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
