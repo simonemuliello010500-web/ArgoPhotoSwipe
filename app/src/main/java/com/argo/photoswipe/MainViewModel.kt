@@ -34,6 +34,21 @@ enum class TypeFilter(val label: String) {
     VIDEO("Video"),
 }
 
+class MonthInfo(val key: Int, val label: String, val total: Int, val pending: Int)
+
+private val zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+
+internal fun monthKey(ms: Long): Int {
+    val d = java.time.Instant.ofEpochMilli(ms).atZone(zone)
+    return d.year * 100 + d.monthValue
+}
+
+private fun monthLabel(key: Int): String {
+    val name = java.time.Month.of(key % 100)
+        .getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ITALY)
+    return name.replaceFirstChar { it.uppercase() } + " " + (key / 100)
+}
+
 class DupGroup(val items: List<MediaFile>) {
     val best: MediaFile = items.maxByOrNull { it.size } ?: items.first()
     val reclaimable: Long = items.sumOf { it.size } - best.size
@@ -44,6 +59,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val store = DecisionStore(app)
     private val stats = StatsStore(app)
     private val hashStore = HashStore(app)
+    private val qualityStore = QualityStore(app)
 
     /** id -> KEEP / DELETE / FAV */
     private val decisions = mutableStateMapOf<Long, Int>()
@@ -61,6 +77,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     var typeFilter by mutableStateOf(TypeFilter.ALL)
         private set
     var folderFilter by mutableStateOf<String?>(null)
+        private set
+    var monthFilter by mutableStateOf<Int?>(null)
         private set
     private var frontId by mutableStateOf<Long?>(null)
 
@@ -97,6 +115,33 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     var dupProgress by mutableStateOf(0 to 0)
         private set
 
+    // foto scure / sfocate
+    private var qualData by mutableStateOf<Map<Long, IntArray>>(emptyMap())
+    var qualScanning by mutableStateOf(false)
+        private set
+    var qualDone by mutableStateOf(false)
+        private set
+    var qualProgress by mutableStateOf(0 to 0)
+        private set
+
+    val qualityList by derivedStateOf {
+        val q = qualData
+        val out = ArrayList<QualityItem>()
+        for (m in allItems) {
+            if (m.isVideo || decisions[m.id] != null) continue
+            val d = q[m.id] ?: continue
+            if (d[0] < DARK_THRESHOLD) out.add(QualityItem(m, "Scura", d[0]))
+            else if (d[1] < BLUR_THRESHOLD) out.add(QualityItem(m, "Sfocata", d[1]))
+        }
+        out.sortedWith(compareBy({ it.reason }, { it.score }))
+    }
+
+    val months by derivedStateOf {
+        allItems.groupBy { monthKey(it.dateMillis) }
+            .map { (k, list) -> MonthInfo(k, monthLabel(k), list.size, list.count { it.id !in decisions }) }
+            .sortedByDescending { it.key }
+    }
+
     val byId by derivedStateOf { allItems.associateBy { it.id } }
 
     /** Elementi che rispettano i filtri correnti. */
@@ -124,7 +169,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
-    val filterActive: Boolean get() = typeFilter != TypeFilter.ALL || folderFilter != null
+    val filterActive: Boolean get() = typeFilter != TypeFilter.ALL || folderFilter != null || monthFilter != null
 
     private fun matches(m: MediaFile): Boolean {
         val typeOk = when (typeFilter) {
@@ -133,7 +178,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             TypeFilter.VIDEO -> m.isVideo
         }
         val f = folderFilter
-        return typeOk && (f == null || m.folder == f)
+        val mk = monthFilter
+        return typeOk && (f == null || m.folder == f) && (mk == null || monthKey(m.dateMillis) == mk)
     }
 
     // ---------------------------------------------------------------- caricamento
@@ -179,6 +225,26 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         folderFilter = path
     }
 
+    fun changeMonthFilter(key: Int?) {
+        monthFilter = key
+    }
+
+    fun resetFilters() {
+        typeFilter = TypeFilter.ALL
+        folderFilter = null
+        monthFilter = null
+    }
+
+    /** Porta un elemento in cima alla coda (dalla griglia). */
+    fun focus(item: MediaFile) {
+        frontId = item.id
+    }
+
+    /** Applica la stessa decisione a molti elementi (selezione multipla). */
+    fun bulk(ids: Collection<Long>, decision: Int) {
+        for (id in ids) decide(id, decision)
+    }
+
     private fun refreshStats() {
         todayCount = stats.todayCount()
         streak = stats.streak()
@@ -198,6 +264,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         undoStack.add(item.id)
         stats.recordSwipe()
         refreshStats()
+        TodayWidget.refresh(app)
         if (frontId == item.id) frontId = null
     }
 
@@ -209,6 +276,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         store.append(id, "u")
         stats.undoSwipe()
         refreshStats()
+        TodayWidget.refresh(app)
         frontId = id
     }
 
@@ -222,8 +290,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         decisions.remove(item.id)
         order.remove(item.id)
         store.append(item.id, "u")
-        typeFilter = TypeFilter.ALL
-        folderFilter = null
+        resetFilters()
         frontId = item.id
     }
 
@@ -467,4 +534,44 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun decisionOf(id: Long): Int? = decisions[id]
+
+    // ---------------------------------------------------------------- foto scure o sfocate
+
+    fun scanQuality() {
+        if (qualScanning) return
+        qualScanning = true
+        qualDone = false
+        viewModelScope.launch {
+            val images = allItems.filter { !it.isVideo }
+            val data = HashMap<Long, IntArray>()
+            data.putAll(withContext(Dispatchers.IO) { qualityStore.load() })
+            val todo = images.filter { it.id !in data }
+            qualProgress = 0 to todo.size
+            val gate = Semaphore(4)
+            for (chunk in todo.chunked(200)) {
+                val results = withContext(Dispatchers.IO) {
+                    chunk.map { m -> async { gate.withPermit { qualityOf(m) } } }.awaitAll()
+                }
+                val rows = ArrayList<Pair<Long, IntArray>>()
+                for (i in chunk.indices) {
+                    val r = results[i]
+                    if (r != null) {
+                        data[chunk[i].id] = r
+                        rows.add(chunk[i].id to r)
+                    }
+                }
+                withContext(Dispatchers.IO) { qualityStore.append(rows) }
+                qualProgress = (qualProgress.first + chunk.size) to todo.size
+            }
+            qualData = data
+            qualScanning = false
+            qualDone = true
+        }
+    }
+
+    private fun qualityOf(m: MediaFile): IntArray? = try {
+        analyzeQuality(app.contentResolver.loadThumbnail(m.uri, Size(128, 128), null))
+    } catch (e: Exception) {
+        null
+    }
 }

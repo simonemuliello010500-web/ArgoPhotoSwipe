@@ -113,6 +113,22 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -182,6 +198,16 @@ fun AppRoot(vm: MainViewModel, permTick: Int) {
 
     var route by rememberSaveable { mutableStateOf("swipe") }
 
+    val view = LocalView.current
+    val dark = isSystemInDarkTheme()
+    SideEffect {
+        val window = (context as Activity).window
+        val c = WindowCompat.getInsetsController(window, view)
+        val light = !dark && route != "swipe"
+        c.isAppearanceLightStatusBars = light
+        c.isAppearanceLightNavigationBars = light
+    }
+
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
             !granted -> PermissionScreen(
@@ -199,6 +225,9 @@ fun AppRoot(vm: MainViewModel, permTick: Int) {
             route == "review" -> ReviewScreen(vm = vm, onBack = { route = "swipe" })
             route == "stats" -> StatsScreen(vm = vm, onBack = { route = "swipe" })
             route == "recent" -> RecentScreen(vm = vm, onBack = { route = "swipe" })
+            route == "months" -> MonthsScreen(vm = vm, onBack = { route = "swipe" })
+            route == "grid" -> GridScreen(vm = vm, onBack = { route = "swipe" }, onOpen = { route = "swipe" })
+            route == "quality" -> QualityScreen(vm = vm, onBack = { route = "swipe" }, onReview = { route = "review" })
             route == "dups" -> DuplicatesScreen(vm = vm, onBack = { route = "swipe" }, onReview = { route = "review" })
             else -> SwipeScreen(vm = vm, navigate = { route = it })
         }
@@ -244,145 +273,270 @@ private fun SwipeScreen(vm: MainViewModel, navigate: (String) -> Unit) {
     val context = LocalContext.current
     val queue = vm.queue
     val current = queue.firstOrNull()
+    val next = queue.getOrNull(1)
     val total = vm.inScope.size
     val markedCount = vm.marked.size
-    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val config = LocalConfiguration.current
+    val wide = config.screenWidthDp >= 600
+    val compact = config.screenWidthDp < 400
     var cmd by remember { mutableStateOf<SwipeCmd?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
+    var immersive by remember { mutableStateOf(false) }
+
+    // sessione a tempo
+    var sessionEnd by remember { mutableLongStateOf(0L) }
+    var sessionStartCount by remember { mutableIntStateOf(0) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var sessionSummary by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(sessionEnd) {
+        while (sessionEnd > 0L) {
+            now = System.currentTimeMillis()
+            if (now >= sessionEnd) {
+                sessionSummary = "Sessione finita: hai valutato ${vm.todayCount - sessionStartCount} elementi in 5 minuti."
+                sessionEnd = 0L
+            } else {
+                delay(500)
+            }
+        }
+    }
 
     val cardArea: @Composable (Modifier) -> Unit = { mod ->
-        Box(mod.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+        Box(mod.background(Color.Black), contentAlignment = Alignment.Center) {
             when {
-                vm.loading -> CircularProgressIndicator()
+                vm.loading -> CircularProgressIndicator(color = Color.White)
                 total == 0 -> Text(
                     if (vm.filterActive) "Nessun elemento con questi filtri." else "Nessuna foto o video trovati.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = Color(0xFFB0B7C3),
                 )
-                current == null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Hai finito! 🎉", style = MaterialTheme.typography.headlineSmall)
+                current == null -> DoneCard(vm, onReview = { navigate("review") })
+                else -> {
+                    if (next != null) {
+                        key(next.id) {
+                            AsyncImage(
+                                model = next.uri,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = 0.94f
+                                        scaleY = 0.94f
+                                        alpha = 0.75f
+                                    },
+                            )
+                        }
+                    }
+                    key(current.id) {
+                        SwipeCard(
+                            item = current,
+                            cmd = cmd,
+                            onDecision = { decision ->
+                                cmd = null
+                                vm.swipe(current, decision)
+                            },
+                            onLongPress = { immersive = !immersive },
+                            onUndo = vm::undo,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val overlays: @Composable BoxScope.() -> Unit = {
+        if (!immersive) {
+            val white = Color.White
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${queue.size} da valutare · oggi ${vm.todayCount}/${vm.goal}",
+                            color = white,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (sessionEnd > 0L) {
+                            val left = ((sessionEnd - now) / 1000).coerceAtLeast(0)
+                            Text(
+                                "⏱ %d:%02d".format(left / 60, left % 60),
+                                color = ArgoColors.Keep,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (!compact) {
+                        TextButton(
+                            onClick = vm::cycleSort,
+                            colors = ButtonDefaults.textButtonColors(contentColor = white),
+                        ) { Text(vm.sortMode.label) }
+                        TextButton(
+                            onClick = { showFilters = true },
+                            colors = ButtonDefaults.textButtonColors(contentColor = white),
+                        ) { Text(if (vm.filterActive) "Filtri •" else "Filtri") }
+                    }
+                    if (current != null) {
+                        IconButton(onClick = { shareItem(context, current) }) {
+                            Icon(Icons.Default.Share, "Condividi", tint = white)
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, "Menu", tint = white)
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (compact) {
+                                DropdownMenuItem(
+                                    text = { Text("Ordina: ${vm.sortMode.label}") },
+                                    onClick = { menuOpen = false; vm.cycleSort() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (vm.filterActive) "Filtri •" else "Filtri") },
+                                    onClick = { menuOpen = false; showFilters = true },
+                                )
+                            }
+                            if (current != null) {
+                                DropdownMenuItem(text = { Text("Sposta in una cartella") }, onClick = { menuOpen = false; showMove = true })
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Sessione di 5 minuti") },
+                                onClick = {
+                                    menuOpen = false
+                                    sessionStartCount = vm.todayCount
+                                    now = System.currentTimeMillis()
+                                    sessionEnd = now + 5 * 60_000L
+                                },
+                            )
+                            DropdownMenuItem(text = { Text("Mesi") }, onClick = { menuOpen = false; navigate("months") })
+                            DropdownMenuItem(text = { Text("Griglia e selezione multipla") }, onClick = { menuOpen = false; navigate("grid") })
+                            DropdownMenuItem(text = { Text("Foto scure o sfocate") }, onClick = { menuOpen = false; navigate("quality") })
+                            DropdownMenuItem(text = { Text("Doppioni e simili") }, onClick = { menuOpen = false; navigate("dups") })
+                            DropdownMenuItem(text = { Text("Tenute e preferite") }, onClick = { menuOpen = false; navigate("recent") })
+                            DropdownMenuItem(text = { Text("Statistiche e promemoria") }, onClick = { menuOpen = false; navigate("stats") })
+                        }
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { if (total == 0) 0f else (total - queue.size).toFloat() / total },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = ArgoColors.Primary,
+                    trackColor = Color(0x44FFFFFF),
+                )
+            }
+
+            if (current != null) {
+                val big = if (compact) 56.dp else 68.dp
+                val small = if (compact) 44.dp else 52.dp
+                val meta = buildString {
+                    append(formatDate(current.dateMillis))
+                    append(" · ").append(formatSize(current.size))
+                    if (current.isVideo) append(" · ").append(formatDuration(current.durationMs))
+                }
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (markedCount > 0) {
+                        FilledTonalButton(onClick = { navigate("review") }, modifier = Modifier.align(Alignment.End)) {
+                            Icon(Icons.Default.Delete, contentDescription = null, Modifier.size(18.dp))
+                            Text("  Rivedi ed elimina ($markedCount)")
+                        }
+                    }
                     Text(
-                        if (markedCount > 0) "Ora puoi eliminare i $markedCount elementi segnati." else "Non c'è niente da eliminare.",
-                        Modifier.padding(top = 8.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        current.name,
+                        color = white,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     )
-                }
-                else -> key(current.id) {
-                    SwipeCard(
-                        item = current,
-                        cmd = cmd,
-                        onDecision = { decision ->
-                            cmd = null
-                            vm.swipe(current, decision)
-                        },
-                        modifier = Modifier.fillMaxHeight().widthIn(max = 640.dp).fillMaxWidth(),
+                    Text(
+                        "$meta · ${current.folder}",
+                        color = Color(0xCCFFFFFF),
+                        maxLines = 1,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledIconButton(
+                            onClick = { if (cmd == null) cmd = SwipeCmd(DELETE) },
+                            modifier = Modifier.size(big),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = ArgoColors.Delete),
+                        ) { Icon(Icons.Default.Close, "Elimina", Modifier.size(32.dp), tint = Color.White) }
+
+                        FilledIconButton(
+                            onClick = vm::undo,
+                            enabled = vm.canUndo,
+                            modifier = Modifier.size(small),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color(0x66FFFFFF),
+                                contentColor = Color.White,
+                                disabledContainerColor = Color(0x22FFFFFF),
+                                disabledContentColor = Color(0x55FFFFFF),
+                            ),
+                        ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Annulla ultima") }
+
+                        FilledIconButton(
+                            onClick = { if (cmd == null) cmd = SwipeCmd(FAV) },
+                            modifier = Modifier.size(small),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = ArgoColors.Primary),
+                        ) { Icon(Icons.Default.Star, "Preferita", tint = Color.White) }
+
+                        FilledIconButton(
+                            onClick = { if (cmd == null) cmd = SwipeCmd(KEEP) },
+                            modifier = Modifier.size(big),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = ArgoColors.Keep),
+                        ) { Icon(Icons.Default.Check, "Tieni", Modifier.size(32.dp), tint = Color.White) }
+                    }
                 }
             }
         }
     }
 
-    val infoAndActions: @Composable () -> Unit = {
-        if (current != null) {
-            val meta = buildString {
-                append(formatDate(current.dateMillis))
-                append(" · ").append(formatSize(current.size))
-                if (current.isVideo) append(" · ").append(formatDuration(current.durationMs))
+    if (wide) {
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                cardArea(Modifier.fillMaxSize())
+                overlays()
             }
-            Text(current.name, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "$meta\n${current.folder}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row {
-                TextButton(onClick = { shareItem(context, current) }) { Text("Condividi") }
-                TextButton(onClick = { showMove = true }) { Text("Sposta") }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilledIconButton(
-                onClick = { if (cmd == null) cmd = SwipeCmd(DELETE) },
-                enabled = current != null,
-                modifier = Modifier.size(64.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = ArgoColors.Delete),
-            ) { Icon(Icons.Default.Close, "Elimina", Modifier.size(30.dp), tint = Color.White) }
-
-            FilledTonalButton(onClick = vm::undo, enabled = vm.canUndo) { Text("↶") }
-
-            FilledIconButton(
-                onClick = { if (cmd == null) cmd = SwipeCmd(FAV) },
-                enabled = current != null,
-                modifier = Modifier.size(48.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = ArgoColors.Primary),
-            ) { Icon(Icons.Default.Star, "Preferita", Modifier.size(24.dp), tint = Color.White) }
-
-            FilledIconButton(
-                onClick = { if (cmd == null) cmd = SwipeCmd(KEEP) },
-                enabled = current != null,
-                modifier = Modifier.size(64.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = ArgoColors.Keep),
-            ) { Icon(Icons.Default.Check, "Tieni", Modifier.size(30.dp), tint = Color.White) }
-        }
-    }
-
-    Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("ArgoPhotoSwipe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Column(
+                Modifier
+                    .width(300.dp)
+                    .fillMaxHeight()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+            ) {
                 Text(
-                    "${queue.size} da valutare su $total · oggi ${vm.todayCount}/${vm.goal}",
-                    style = MaterialTheme.typography.bodySmall,
+                    "Prossime",
+                    Modifier.padding(bottom = 8.dp),
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            TextButton(onClick = vm::cycleSort) { Text(vm.sortMode.label) }
-            TextButton(onClick = { showFilters = true }) { Text(if (vm.filterActive) "Filtri •" else "Filtri") }
-            Box {
-                IconButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 22.sp) }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Statistiche e promemoria") }, onClick = { menuOpen = false; navigate("stats") })
-                    DropdownMenuItem(text = { Text("Tenute e preferite") }, onClick = { menuOpen = false; navigate("recent") })
-                    DropdownMenuItem(text = { Text("Doppioni e simili") }, onClick = { menuOpen = false; navigate("dups") })
-                }
+                NextPreview(queue.drop(1).take(6))
             }
         }
-
-        LinearProgressIndicator(
-            progress = { if (total == 0) 0f else (total - queue.size).toFloat() / total },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        )
-
-        FilledTonalButton(onClick = { navigate("review") }, enabled = markedCount > 0, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Delete, contentDescription = null, Modifier.size(18.dp))
-            Text("  Rivedi ed elimina ($markedCount)")
-        }
-
-        if (wide) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                cardArea(Modifier.weight(1f).fillMaxHeight())
-                Column(Modifier.width(320.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                    Text(
-                        "Prossime",
-                        Modifier.padding(top = 12.dp, bottom = 6.dp),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    NextPreview(queue.drop(1).take(6))
-                    Column(Modifier.padding(top = 12.dp)) { infoAndActions() }
-                }
-            }
-        } else {
-            cardArea(Modifier.weight(1f).fillMaxWidth())
-            infoAndActions()
+    } else {
+        Box(Modifier.fillMaxSize()) {
+            cardArea(Modifier.fillMaxSize())
+            overlays()
         }
     }
 
@@ -396,6 +550,52 @@ private fun SwipeScreen(vm: MainViewModel, navigate: (String) -> Unit) {
             },
             onClose = { showMove = false },
         )
+    }
+    sessionSummary?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { sessionSummary = null },
+            title = { Text("Tempo scaduto") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { sessionSummary = null }) { Text("OK") } },
+        )
+    }
+}
+
+@Composable
+private fun DoneCard(vm: MainViewModel, onReview: () -> Unit) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val s by animateFloatAsState(
+        targetValue = if (shown) 1f else 0.4f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 200f),
+        label = "pop",
+    )
+    val marked = vm.marked
+    Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("🎉", fontSize = 72.sp, modifier = Modifier.graphicsLayer { scaleX = s; scaleY = s })
+        Text(
+            "Hai finito!",
+            Modifier.padding(top = 8.dp),
+            color = Color.White,
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "Liberati finora: ${formatSize(vm.freedTotal)} (${vm.deletedTotal} elementi)",
+            Modifier.padding(top = 12.dp),
+            color = Color(0xCCFFFFFF),
+            textAlign = TextAlign.Center,
+        )
+        Text("Giorni di fila: ${vm.streak}", color = Color(0xCCFFFFFF), textAlign = TextAlign.Center)
+        if (marked.isNotEmpty()) {
+            Text(
+                "Da eliminare ora: ${marked.size} (${formatSize(marked.sumOf { it.size })})",
+                Modifier.padding(top = 12.dp),
+                color = Color.White,
+                textAlign = TextAlign.Center,
+            )
+            Button(onClick = onReview, Modifier.padding(top = 12.dp)) { Text("Rivedi ed elimina") }
+        }
     }
 }
 
@@ -459,8 +659,7 @@ private fun FilterDialog(vm: MainViewModel, onClose: () -> Unit) {
         confirmButton = { TextButton(onClick = onClose) { Text("Applica") } },
         dismissButton = {
             TextButton(onClick = {
-                vm.changeTypeFilter(TypeFilter.ALL)
-                vm.changeFolderFilter(null)
+                vm.resetFilters()
             }) { Text("Azzera") }
         },
     )
@@ -512,8 +711,11 @@ private fun SwipeCard(
     item: MediaFile,
     cmd: SwipeCmd?,
     onDecision: (Int) -> Unit,
+    onLongPress: () -> Unit,
+    onUndo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
@@ -540,6 +742,10 @@ private fun SwipeCard(
     val px = (offsetX.value / (widthPx * 0.3f)).coerceIn(-1f, 1f)
     val py = (-offsetY.value / (heightPx * 0.2f)).coerceIn(0f, 1f)
     val favMode = py > abs(px)
+    val crossed = abs(px) >= 1f || py >= 1f
+    LaunchedEffect(crossed) {
+        if (crossed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
 
     Box(
         modifier
@@ -549,8 +755,7 @@ private fun SwipeCard(
             }
             .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
             .graphicsLayer { rotationZ = offsetX.value / widthPx * 12f }
-            .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .background(Color.Black)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragEnd = {
@@ -583,7 +788,7 @@ private fun SwipeCard(
                 )
             },
     ) {
-        if (item.isVideo) VideoContent(item) else ZoomableImage(item)
+        if (item.isVideo) VideoContent(item) else ZoomableImage(item, onLongPress, onUndo)
 
         if (favMode && py > 0f) {
             Box(Modifier.fillMaxSize().background(ArgoColors.Primary.copy(alpha = 0.2f * py)))
@@ -602,7 +807,7 @@ private fun BoxScope.SwipeLabel(text: String, color: Color, alpha: Float, align:
     Box(
         Modifier
             .align(align)
-            .padding(20.dp)
+            .padding(start = 20.dp, end = 20.dp, top = 120.dp, bottom = 20.dp)
             .graphicsLayer { this.alpha = alpha }
             .border(3.dp, color, RoundedCornerShape(8.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -613,7 +818,7 @@ private fun BoxScope.SwipeLabel(text: String, color: Color, alpha: Float, align:
 
 /** Foto con zoom a pizzico e doppio tocco. Da ingrandita, il trascinamento sposta l'immagine invece di fare swipe. */
 @Composable
-private fun ZoomableImage(item: MediaFile) {
+private fun ZoomableImage(item: MediaFile, onLongPress: () -> Unit, onUndo: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var tx by remember { mutableFloatStateOf(0f) }
     var ty by remember { mutableFloatStateOf(0f) }
@@ -631,15 +836,20 @@ private fun ZoomableImage(item: MediaFile) {
             .fillMaxSize()
             .onSizeChanged { size = it }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = {
-                    if (scale > 1f) {
-                        scale = 1f
-                        tx = 0f
-                        ty = 0f
-                    } else {
-                        scale = 2.5f
-                    }
-                })
+                detectTapGestures(
+                    onLongPress = { onLongPress() },
+                    onDoubleTap = { pos ->
+                        if (scale <= 1f && pos.x < size.width * 0.2f) {
+                            onUndo()
+                        } else if (scale > 1f) {
+                            scale = 1f
+                            tx = 0f
+                            ty = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    },
+                )
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
